@@ -393,7 +393,7 @@ export const toolDefinitions = [
   {
     name: 'write-note',
     title: 'Write Note',
-    description: 'Create or update a note',
+    description: 'Create or update a note. Follow Notesystem conventions: first read _System/CLAUDE.md, the target folder _guide.md, and frontmatter-schema; place the note in its single correct folder with schema frontmatter and a ## Zdroje sources footer; then link it from the folder MOC index and add bidirectional [[backlinks]] from related notes; verify links resolve. One write-note call is not enough - wire the note in.',
     inputSchema: {
       $schema: 'http://json-schema.org/draft-07/schema#',
       type: 'object',
