@@ -91,23 +91,29 @@ export async function resolveImagePath(vaultPath, imagePath, notePath) {
   }
 
   let escaped = false;
+  let inside = false;
   for (const from of [base, noteDir].filter(Boolean)) {
     for (const candidate of candidates) {
       const full = path.resolve(from, candidate);
       if (!full.startsWith(base + path.sep)) {
         escaped = true;
-      } else if (await isFile(full)) {
-        return confine(base, full);
+        continue;
       }
+      inside = true;
+      if (await isFile(full)) return confine(base, full);
     }
   }
 
   for (const cwd of [noteDir, base].filter(Boolean)) {
     for (const candidate of candidates) {
       if (path.isAbsolute(candidate) || candidate.split('/').includes('..')) continue;
-      const matches = await glob(`**/${escape(candidate)}`, {
-        cwd, absolute: true, nodir: true, nobrace: true
+      // Obsidian resolves links regardless of case; an exact-case match still wins.
+      const found = await glob(`**/${escape(candidate)}`, {
+        cwd, absolute: true, nodir: true, nobrace: true, nocase: true
       });
+      const suffix = path.sep + path.normalize(candidate);
+      const exact = found.filter((m) => m.endsWith(suffix));
+      const matches = exact.length ? exact : found;
       if (matches.length === 1) return confine(base, matches[0]);
       if (matches.length > 1) {
         const list = matches.map((m) => path.relative(base, m)).sort().join(', ');
@@ -119,7 +125,8 @@ export async function resolveImagePath(vaultPath, imagePath, notePath) {
     }
   }
 
-  if (escaped) {
+  // `../x` can leave the vault from its root yet stay inside from the note's folder.
+  if (escaped && !inside) {
     throw Errors.accessDenied('Path traversal attempt detected', { path: imagePath });
   }
   throw Errors.resourceNotFound(imagePath, { path: imagePath });

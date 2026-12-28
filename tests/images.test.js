@@ -192,3 +192,40 @@ describe('downscale reporting', () => {
     });
   });
 });
+
+describe('case-insensitive lookup', () => {
+  it.each(['foto.jpg', 'FOTO.JPG', 'Assets/foto.jpg', '![[foto.JPG]]'])('finds Foto.JPG by %s', async (link) => {
+    const file = await put('assets/Foto.JPG');
+    expect(await resolveImagePath(vault, link)).toBe(file);
+  });
+
+  it('prefers the exact case over another match', async () => {
+    await put('P/Foto.png');
+    const exact = await put('Q/foto.png');
+    expect(await resolveImagePath(vault, 'foto.png')).toBe(exact);
+  });
+
+  it('prefers the note folder even when only the case differs there', async () => {
+    const near = await put('P/img/Foto.png');
+    await put('Q/foto.png');
+    expect(await resolveImagePath(vault, 'foto.png', 'P/n.md')).toBe(near);
+  });
+
+  it('is ambiguous when only differently cased names match', async () => {
+    await put('P/Foto.png');
+    await put('Q/FOTO.png');
+    await expect(resolveImagePath(vault, 'foto.png')).rejects.toThrow(/Ambiguous/);
+  });
+});
+
+describe('missing ../ target', () => {
+  it('is reported as not found when it stays inside the vault', async () => {
+    await expect(resolveImagePath(vault, '../assets/nope.png', 'P/n.md'))
+      .rejects.toThrow(/Resource not found/);
+  });
+
+  it.each([['../nope.png', undefined], ['../../nope.png', 'P/n.md']])(
+    'is still denied when %s leaves the vault', async (link, note) => {
+      await expect(resolveImagePath(vault, link, note)).rejects.toThrow(/traversal/i);
+    });
+});
