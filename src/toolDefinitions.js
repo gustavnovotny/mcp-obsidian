@@ -373,7 +373,7 @@ export const toolDefinitions = [
   {
     name: 'read-note',
     title: 'Read Note',
-    description: 'Read the content of a specific note',
+    description: 'Read the content of a specific note. Embedded images (![[...]] or ![](...)) can be viewed with read-image; pass this note\'s path as "note".',
     inputSchema: {
       $schema: 'http://json-schema.org/draft-07/schema#',
       type: 'object',
@@ -389,6 +389,29 @@ export const toolDefinitions = [
       additionalProperties: false
     },
     // Output is unstructured text content, so no outputSchema
+  },
+  {
+    name: 'read-image',
+    title: 'Read Image',
+    description: 'View an image stored in the vault (PNG, JPEG, GIF, WebP), e.g. a screenshot embedded in a note. Large images are downscaled; the file is not modified.',
+    inputSchema: {
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: 'Image path relative to vault root, filename, or the link as written in the note',
+          minLength: 1
+        },
+        note: {
+          type: 'string',
+          description: 'Path of the note that references the image; its folder is searched first'
+        },
+      },
+      required: ['path'],
+      additionalProperties: false
+    },
+    // Output is image content, so no outputSchema
   },
   {
     name: 'write-note',

@@ -26,6 +26,27 @@ export function textResponse(text, metadata = null) {
 }
 
 /**
+ * Creates an image response: the image itself plus a line naming it
+ * @param {{data: string, mimeType: string, path: string, width: number, height: number}} image
+ * @param {object} [metadata] - Optional execution metadata
+ * @returns {object} MCP-compliant response
+ */
+export function imageResponse(image, metadata = null) {
+  const response = {
+    content: [
+      { type: 'image', data: image.data, mimeType: image.mimeType },
+      { type: 'text', text: `${image.path} (${image.width}x${image.height})` }
+    ]
+  };
+
+  if (metadata) {
+    response._meta = metadata;
+  }
+
+  return response;
+}
+
+/**
  * Creates a structured response with both text and structured content
  * @param {object} data - The structured data
  * @param {string} [description] - Optional text description

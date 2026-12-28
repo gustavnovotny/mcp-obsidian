@@ -6,8 +6,9 @@ import {
 import { searchVault, searchByTitle, listNotes, readNote, writeNote, deleteNote, appendNote, completeTask, searchByTags, getNoteMetadata, discoverMocs } from './tools.js';
 import { toolDefinitions } from './toolDefinitions.js';
 import { Errors, MCPError } from './errors.js';
-import { textResponse, structuredResponse, errorResponse, createMetadata, stripSearchContext } from './response-formatter.js';
+import { textResponse, imageResponse, structuredResponse, errorResponse, createMetadata, stripSearchContext } from './response-formatter.js';
 import { validateWriteRoot } from './security.js';
+import { readImage } from './images.js';
 
 const WRITE_TOOLS = ['write-note', 'delete-note', 'append-note', 'complete-task'];
 // Write tools re-exposed by MCP_WRITE_ROOT in constrained-write mode; delete-note never is.
@@ -164,6 +165,12 @@ export function createServer(vaultPath) {
           contentLength: content.length 
         });
         return textResponse(content, metadata);
+      }
+
+      case 'read-image': {
+        const { path: imagePath, note } = args;
+        const image = await readImage(vaultPath, imagePath, note);
+        return imageResponse(image, createMetadata(startTime, { tool: 'read-image' }));
       }
 
       case 'write-note': {

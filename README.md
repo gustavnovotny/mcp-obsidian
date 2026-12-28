@@ -180,6 +180,13 @@ Read the complete content of a specific note.
 - Path validation ensures security
 - File size limits prevent memory issues
 
+### read-image
+View an image stored in the vault: PNG, JPEG, GIF or WebP.
+- `path`: vault path, filename, or the link as written in the note (`![[shot.png|300]]`)
+- `note` (optional): note that references the image; its folder is searched first
+- Images over 1568 px on the longer side are downscaled, and results over 3.75 MB re-encoded as JPEG, in memory only; vault files are never modified
+- Input files are limited to 10 MB
+
 ### write-note
 Create or update a note with new content.
 - Atomic writes for data integrity
