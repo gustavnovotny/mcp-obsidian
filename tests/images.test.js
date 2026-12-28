@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, mkdir, writeFile, rm, symlink, realpath } from 'fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, stat, rm, symlink, realpath } from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { resolveImagePath } from '../src/images.js';
+import sharp from 'sharp';
+import { randomBytes } from 'crypto';
+import { resolveImagePath, readImage } from '../src/images.js';
 
 let root;
 let vault;
@@ -89,5 +91,76 @@ describe('resolveImagePath', () => {
 
   it('reports missing file', async () => {
     await expect(resolveImagePath(vault, 'nope.png')).rejects.toThrow(/Resource not found/);
+  });
+});
+
+const blank = (width, height) =>
+  sharp({ create: { width, height, channels: 3, background: '#336699' } });
+
+describe('readImage', () => {
+  it('returns small image unchanged', async () => {
+    const bytes = await blank(100, 50).png().toBuffer();
+    await put('a.png', bytes);
+    const image = await readImage(vault, 'a.png');
+    expect(image).toMatchObject({ mimeType: 'image/png', path: 'a.png', width: 100, height: 50 });
+    expect(Buffer.from(image.data, 'base64').equals(bytes)).toBe(true);
+  });
+
+  it('takes the mime type from content, not the extension', async () => {
+    await put('a.png', await blank(10, 10).jpeg().toBuffer());
+    expect((await readImage(vault, 'a.png')).mimeType).toBe('image/jpeg');
+  });
+
+  it('downscales large image', async () => {
+    await put('a.png', await blank(4000, 2000).png().toBuffer());
+    const image = await readImage(vault, 'a.png');
+    expect(image).toMatchObject({ width: 1568, height: 784 });
+    const meta = await sharp(Buffer.from(image.data, 'base64')).metadata();
+    expect(meta).toMatchObject({ width: 1568, height: 784 });
+  });
+
+  it('applies EXIF rotation when resizing', async () => {
+    await put('a.jpg', await blank(3000, 1000).jpeg().withMetadata({ orientation: 6 }).toBuffer());
+    const image = await readImage(vault, 'a.jpg');
+    expect(image.height).toBe(1568);
+    expect(image.width).toBeLessThan(image.height);
+  });
+
+  it('recompresses oversized output', async () => {
+    const noise = await sharp(randomBytes(1500 * 1500 * 3), { raw: { width: 1500, height: 1500, channels: 3 } })
+      .png().toBuffer();
+    await put('a.png', noise);
+    const image = await readImage(vault, 'a.png');
+    expect(image.mimeType).toBe('image/jpeg');
+    expect(Buffer.from(image.data, 'base64').length).toBeLessThanOrEqual(3.75 * 1024 * 1024);
+  });
+
+  it('rejects file over limit', async () => {
+    await put('a.png', Buffer.alloc(10 * 1024 * 1024 + 1));
+    await expect(readImage(vault, 'a.png')).rejects.toThrow(/exceeds/i);
+  });
+
+  it.each([
+    ['empty', Buffer.alloc(0)],
+    ['garbage', Buffer.from('not an image')]
+  ])('reports %s file', async (_name, bytes) => {
+    await put('a.png', bytes);
+    await expect(readImage(vault, 'a.png')).rejects.toThrow(/Cannot read image/);
+  });
+
+  it('reports truncated file', async () => {
+    const bytes = await blank(200, 200).png().toBuffer();
+    await put('a.png', bytes.subarray(0, 60));
+    await expect(readImage(vault, 'a.png')).rejects.toThrow(/Cannot read image/);
+  });
+
+  it('never modifies the original', async () => {
+    const bytes = await blank(4000, 2000).png().toBuffer();
+    const file = await put('P/a.png', bytes);
+    const before = (await stat(file)).mtimeMs;
+    await readImage(vault, 'P/a.png');
+    expect((await readFile(file)).equals(bytes)).toBe(true);
+    expect((await stat(file)).mtimeMs).toBe(before);
+    expect(await readdir(path.join(vault, 'P'))).toEqual(['a.png']);
   });
 });

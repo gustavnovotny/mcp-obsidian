@@ -1,10 +1,15 @@
-import { realpath, stat } from 'fs/promises';
+import { readFile, realpath, stat } from 'fs/promises';
 import { glob, escape } from 'glob';
 import path from 'path';
+import sharp from 'sharp';
+import { config } from './config.js';
 import { Errors } from './errors.js';
-import { validatePathWithinBase } from './validation.js';
+import { validatePathWithinBase, validateFileSize } from './validation.js';
 
 const EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.webp'];
+const FORMATS = ['png', 'jpeg', 'gif', 'webp'];
+const MAX_EDGE = 1568;
+const MAX_OUTPUT_BYTES = 3.75 * 1024 * 1024;
 
 /**
  * Turns a link as copied from a note (`![[a.png|300]]`, `a%20b.png`) into path candidates.
@@ -96,4 +101,60 @@ export async function resolveImagePath(vaultPath, imagePath, notePath) {
     throw Errors.accessDenied('Path traversal attempt detected', { path: imagePath });
   }
   throw Errors.resourceNotFound(imagePath, { path: imagePath });
+}
+
+/**
+ * Loads an image for sending to a client. Downscaling and re-encoding happen
+ * in memory only; the file in the vault is never written.
+ * @param {string} vaultPath - The vault root path
+ * @param {string} imagePath - Path, filename or embed link
+ * @param {string} [notePath] - Note that references the image
+ * @returns {Promise<{data: string, mimeType: string, path: string, width: number, height: number}>}
+ */
+export async function readImage(vaultPath, imagePath, notePath) {
+  const file = await resolveImagePath(vaultPath, imagePath, notePath);
+  const relative = path.relative(await realpath(vaultPath), file);
+
+  const size = validateFileSize((await stat(file)).size, config.limits.maxFileSize);
+  if (!size.valid) throw Errors.invalidParams(size.error, { path: relative });
+
+  const input = await readFile(file);
+  try {
+    const meta = await sharp(input).metadata();
+    if (!FORMATS.includes(meta.format)) {
+      throw new Error(`unsupported content type ${meta.format}`);
+    }
+    // Decodes all pixels, so truncated files fail here instead of at the client.
+    await sharp(input).stats();
+
+    let data = input;
+    let format = meta.format;
+    const turned = meta.orientation >= 5;
+    let width = turned ? meta.height : meta.width;
+    let height = turned ? meta.width : meta.height;
+
+    if (Math.max(width, height) > MAX_EDGE) {
+      const resized = await sharp(input)
+        .rotate()
+        .resize({ width: MAX_EDGE, height: MAX_EDGE, fit: 'inside' })
+        .toBuffer({ resolveWithObject: true });
+      data = resized.data;
+      ({ width, height } = resized.info);
+    }
+
+    if (data.length > MAX_OUTPUT_BYTES) {
+      const jpeg = await sharp(data)
+        .rotate()
+        .flatten({ background: '#ffffff' })
+        .jpeg({ quality: 85 })
+        .toBuffer({ resolveWithObject: true });
+      data = jpeg.data;
+      format = 'jpeg';
+      ({ width, height } = jpeg.info);
+    }
+
+    return { data: data.toString('base64'), mimeType: `image/${format}`, path: relative, width, height };
+  } catch (error) {
+    throw Errors.invalidParams(`Cannot read image: ${error.message}`, { path: relative });
+  }
 }
