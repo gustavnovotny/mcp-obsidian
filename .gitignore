@@ -140,3 +140,6 @@ dist
 
 # macOS
 .DS_Store
+# Git worktrees and agent scratch
+.worktrees/
+.superpowers/
