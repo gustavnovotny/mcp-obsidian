@@ -1,7 +1,6 @@
 import { readFile, realpath, stat } from 'fs/promises';
 import { glob, escape } from 'glob';
 import path from 'path';
-import sharp from 'sharp';
 import { config } from './config.js';
 import { Errors } from './errors.js';
 import { validatePathWithinBase, validateFileSize } from './validation.js';
@@ -12,11 +11,34 @@ const MAX_EDGE = 1568;
 const MAX_OUTPUT_BYTES = 3.75 * 1024 * 1024;
 
 /**
+ * Loaded on first use: a missing native dependency must break only read-image,
+ * not the whole server.
+ */
+async function loadSharp() {
+  try {
+    return (await import('sharp')).default;
+  } catch (error) {
+    throw Errors.internalError(`Image support is not installed (run npm ci): ${error.message}`);
+  }
+}
+
+/** Strips the embed syntax around a link: `![[x]]`, `![alt](x "title")`, `<x>`. */
+function unwrapLink(link) {
+  const text = link.trim();
+  const wiki = text.match(/^!?\[\[(.*)\]\]$/s);
+  if (wiki) return wiki[1];
+  const markdown = text.match(/^!?\[[^\]]*\]\((.*)\)$/s);
+  const target = markdown ? markdown[1].trim().replace(/\s+"[^"]*"$/, '') : text;
+  return target.replace(/^<(.*)>$/s, '$1');
+}
+
+/**
  * Turns a link as copied from a note (`![[a.png|300]]`, `a%20b.png`) into path candidates.
  */
 function linkCandidates(link) {
-  const wiki = link.trim().match(/^!?\[\[(.*)\]\]$/s);
-  const clean = (wiki ? wiki[1] : link).split('|')[0].trim();
+  // An #anchor after the extension is not part of the filename.
+  const clean = unwrapLink(link).split('|')[0].trim()
+    .replace(/(\.(?:png|jpe?g|gif|webp))#.*$/i, '$1');
   let decoded = clean;
   try {
     decoded = decodeURIComponent(clean);
@@ -109,7 +131,8 @@ export async function resolveImagePath(vaultPath, imagePath, notePath) {
  * @param {string} vaultPath - The vault root path
  * @param {string} imagePath - Path, filename or embed link
  * @param {string} [notePath] - Note that references the image
- * @returns {Promise<{data: string, mimeType: string, path: string, width: number, height: number}>}
+ * @returns {Promise<{data: string, mimeType: string, path: string, width: number, height: number,
+ *   originalWidth?: number, originalHeight?: number}>} original size only when downscaled
  */
 export async function readImage(vaultPath, imagePath, notePath) {
   const file = await resolveImagePath(vaultPath, imagePath, notePath);
@@ -119,6 +142,7 @@ export async function readImage(vaultPath, imagePath, notePath) {
   if (!size.valid) throw Errors.invalidParams(size.error, { path: relative });
 
   const input = await readFile(file);
+  const sharp = await loadSharp();
   try {
     const meta = await sharp(input).metadata();
     if (!FORMATS.includes(meta.format)) {
@@ -132,8 +156,10 @@ export async function readImage(vaultPath, imagePath, notePath) {
     const turned = meta.orientation >= 5;
     let width = turned ? meta.height : meta.width;
     let height = turned ? meta.width : meta.height;
+    let original = {};
 
     if (Math.max(width, height) > MAX_EDGE) {
+      original = { originalWidth: width, originalHeight: height };
       const resized = await sharp(input)
         .rotate()
         .resize({ width: MAX_EDGE, height: MAX_EDGE, fit: 'inside' })
@@ -153,7 +179,7 @@ export async function readImage(vaultPath, imagePath, notePath) {
       ({ width, height } = jpeg.info);
     }
 
-    return { data: data.toString('base64'), mimeType: `image/${format}`, path: relative, width, height };
+    return { data: data.toString('base64'), mimeType: `image/${format}`, path: relative, width, height, ...original };
   } catch (error) {
     throw Errors.invalidParams(`Cannot read image: ${error.message}`, { path: relative });
   }

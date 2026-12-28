@@ -46,6 +46,13 @@ describe('read-image tool', () => {
     expect(result.content[1]).toEqual({ type: 'text', text: 'ok.png (20x10)' });
   });
 
+  it('says when the image was downscaled', async () => {
+    await writeFile(path.join(vault, 'big.png'),
+      await sharp({ create: { width: 4000, height: 2000, channels: 3, background: '#000' } }).png().toBuffer());
+    const result = await readImage({ path: 'big.png' });
+    expect(result.content[1].text).toBe('big.png (1568x784, downscaled from 4000x2000)');
+  });
+
   it('returns error for corrupt file and keeps serving', async () => {
     await expect(readImage({ path: 'bad.png' })).rejects.toThrow(/Cannot read image/);
     expect((await readImage({ path: 'ok.png' })).content[0].type).toBe('image');

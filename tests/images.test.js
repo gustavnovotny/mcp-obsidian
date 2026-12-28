@@ -164,3 +164,31 @@ describe('readImage', () => {
     expect(await readdir(path.join(vault, 'P'))).toEqual(['a.png']);
   });
 });
+
+describe('markdown embeds', () => {
+  it.each([
+    '![](Pasted%20image.png)',
+    '![alt text](assets/Pasted%20image.png)',
+    '![](<assets/Pasted image.png>)',
+    '![](assets/Pasted%20image.png "Title")',
+    '<Pasted image.png>',
+    '![[Pasted image.png#anchor]]'
+  ])('resolves %s', async (link) => {
+    const file = await put('assets/Pasted image.png');
+    expect(await resolveImagePath(vault, link)).toBe(file);
+  });
+
+  it('keeps parentheses in a markdown target', async () => {
+    const file = await put('assets/Graf (1).png');
+    expect(await resolveImagePath(vault, '![](assets/Graf%20(1).png)')).toBe(file);
+  });
+});
+
+describe('downscale reporting', () => {
+  it('reports the original size of a downscaled image', async () => {
+    await put('tall.png', await blank(1200, 20000).png().toBuffer());
+    expect(await readImage(vault, 'tall.png')).toMatchObject({
+      width: 94, height: 1568, originalWidth: 1200, originalHeight: 20000
+    });
+  });
+});

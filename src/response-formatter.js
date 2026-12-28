@@ -32,10 +32,13 @@ export function textResponse(text, metadata = null) {
  * @returns {object} MCP-compliant response
  */
 export function imageResponse(image, metadata = null) {
+  const shrunk = image.originalWidth
+    ? `, downscaled from ${image.originalWidth}x${image.originalHeight}`
+    : '';
   const response = {
     content: [
       { type: 'image', data: image.data, mimeType: image.mimeType },
-      { type: 'text', text: `${image.path} (${image.width}x${image.height})` }
+      { type: 'text', text: `${image.path} (${image.width}x${image.height}${shrunk})` }
     ]
   };
 
