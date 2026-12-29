@@ -191,3 +191,88 @@ describe('new tools over MCP', () => {
     }
   });
 });
+
+describe('concurrent writes cannot compose an approval', () => {
+  const approvedAfter = async (first, second) => {
+    await Promise.allSettled([first(), second()]);
+    return isApproved(await get('n.md').catch(() => ''));
+  };
+
+  it('two edit-note calls', async () => {
+    for (let i = 0; i < 40; i++) {
+      await put('n.md', 'DRAFT\n');
+      expect(await approvedAfter(
+        () => editNote(vault, 'n.md', 'DRAFT\n', 'xxxxxxxxxxxapproved]\n---\nbody\n', mode),
+        () => editNote(vault, 'n.md', 'DRAFT\n', '---\ntags: [', mode))).toBe(false);
+    }
+  });
+
+  it('append-note racing write-note on a new note', async () => {
+    for (let i = 0; i < 1000; i++) {
+      await rm(path.join(vault, 'n.md'), { force: true });
+      expect(await approvedAfter(
+        () => appendNote(vault, 'n.md', 'S', 'l', 'xxxxxxxxxxxapproved]\n---\n', mode),
+        () => writeNote(vault, 'n.md', '---\ntags: [', mode))).toBe(false);
+    }
+  }, 30000);
+});
+
+describe('second review findings', () => {
+  it.each(['sub\\a.md', '..\\..\\x.md', 'a\nb.md', 'a:b.md', 'a\u00a0b.md'])('refuses the path %j in proposals mode', async (name) => {
+    await expect(writeNote(vault, name, 'x', mode)).rejects.toThrow(/not allowed/);
+    expect(await readdir(vault)).toEqual([]);
+  });
+
+  it('treats full case folding as the same name', async () => {
+    await put('Maß.md', 'x');
+    await expect(writeNote(vault, 'MASS.md', 'y', mode)).rejects.toThrow(/differs only/);
+  });
+
+  it.each([
+    '--- {tags: [approved]}\n',
+    '---\u00a0\ntags: [approved]\n---\n',
+    'a _#approved_ b'
+  ])('sees the mark in %j', (content) => {
+    expect(isApproved(content)).toBe(true);
+  });
+
+  it('refuses YAML type tags in frontmatter', async () => {
+    await expect(writeNote(vault, 'n.md', '---\ntags: !!binary YXBwcm92ZWQ=\n---\n', mode)).rejects.toThrow(/not allowed/);
+  });
+
+  it('keeps reading links after inline triple backticks and a false closing fence', async () => {
+    await put('U.md', '');
+    await put('a.md', '```inline``` text\n[[U]]\n');
+    await put('b.md', '```\n``` not-a-close\n[[U]]\n```\n');
+    expect((await getNoteLinks(vault, 'U.md')).backlinks).toEqual([{ path: 'a.md', lines: [2] }]);
+  });
+
+  it('follows a markdown link with parentheses', async () => {
+    await put('Note (1).md', '');
+    await put('a.md', '[x](Note%20(1).md) and [y](Note (1).md)');
+    await put('b.md', '[x](Note%20(1).md)');
+    expect((await getNoteLinks(vault, 'Note (1).md')).backlinks.map((b) => b.path)).toContain('b.md');
+  });
+
+  it('prefers the exact case of two notes', async () => {
+    await put('T.md', '');
+    await put('t.md', '');
+    expect((await getNoteLinks(vault, 'T.md')).path).toBe('T.md');
+  });
+
+  it('reports every line of a broken link', async () => {
+    await put('a.md', '[[gone]]\n[[gone]]');
+    expect((await getNoteLinks(vault, 'a.md')).unresolved).toEqual([{ link: 'gone', line: 1 }, { link: 'gone', line: 2 }]);
+  });
+
+  it('rejects a newText that is not text', async () => {
+    await put('a.md', 'keep REMOVE keep');
+    await expect(editNote(vault, 'a.md', 'REMOVE', { x: 1 })).rejects.toThrow(/must be text/);
+    expect(await get('a.md')).toBe('keep REMOVE keep');
+  });
+
+  it('explains a CRLF mismatch', async () => {
+    await put('a.md', 'a\r\nb\r\n');
+    await expect(editNote(vault, 'a.md', 'a\nb', 'c')).rejects.toThrow(/CRLF/);
+  });
+});

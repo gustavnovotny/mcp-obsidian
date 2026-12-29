@@ -11,7 +11,7 @@ import { extractTags as extractTagsPure, hasAllTags } from './tags.js';
 import { extractH1Title, titleMatchesQuery, transformTitleResults } from './title-search.js';
 import { extractNoteMetadata, transformBatchMetadata } from './metadata.js';
 import { extractWikilinks, extractLinks, createLinkResolver, isMoc } from './links.js';
-import { checkProposal, checkNoTwin } from './proposals.js';
+import { checkProposal, checkNoTwin, withWriteLock } from './proposals.js';
 import { appendUnderSection, tickOrAppendTask } from './journal.js';
 import { 
   validatePathWithinBase, 
@@ -278,10 +278,20 @@ export async function readNote(vaultPath, notePath) {
   }
 }
 
+// In the proposals mode every write holds the lock from its first read to the write
+const guarded = (write) => (vaultPath, ...args) => (args.at(-1)?.proposals
+  ? withWriteLock(vaultPath, () => write(vaultPath, ...args))
+  : write(vaultPath, ...args));
+
+export const writeNote = guarded(writeNoteUnlocked);
+export const editNote = guarded(editNoteUnlocked);
+export const appendNote = guarded(appendNoteUnlocked);
+export const completeTask = guarded(completeTaskUnlocked);
+
 /**
  * Write note content (I/O function with validation)
  */
-export async function writeNote(vaultPath, notePath, content, { proposals = false } = {}) {
+async function writeNoteUnlocked(vaultPath, notePath, content, { proposals = false } = {}) {
   // Pure validations
   const paramValidation = validateRequiredParameters({ path: notePath, content }, ['path', 'content']);
   assertValid(paramValidation, (msg) => Errors.invalidParams(msg));
@@ -322,9 +332,12 @@ export async function writeNote(vaultPath, notePath, content, { proposals = fals
 /**
  * Replace one exact passage of a note (I/O function with validation)
  */
-export async function editNote(vaultPath, notePath, oldText, newText, { proposals = false } = {}) {
+async function editNoteUnlocked(vaultPath, notePath, oldText, newText, { proposals = false } = {}) {
   const paramValidation = validateRequiredParameters({ path: notePath, oldText, newText }, ['path', 'oldText', 'newText']);
   assertValid(paramValidation, (msg) => Errors.invalidParams(msg));
+  if (typeof oldText !== 'string' || typeof newText !== 'string') {
+    throw Errors.invalidParams('oldText and newText must be text');
+  }
   if (oldText === '') throw Errors.invalidParams('oldText cannot be empty');
 
   const extensionValidation = validateMarkdownExtension(notePath);
@@ -340,7 +353,10 @@ export async function editNote(vaultPath, notePath, oldText, newText, { proposal
     const passage = Buffer.from(oldText, 'utf-8');
     const position = existing.indexOf(passage);
     if (position === -1) {
-      throw Errors.invalidParams(`oldText was not found in "${notePath}", nothing was changed. Read the note again and copy the passage exactly.`, { path: notePath });
+      const crlf = oldText.includes('\n') && existing.includes('\r\n')
+        ? ' The note has CRLF line ends: write them as \\r\\n or replace one line at a time.'
+        : '';
+      throw Errors.invalidParams(`oldText was not found in "${notePath}", nothing was changed. Read the note again and copy the passage exactly.${crlf}`, { path: notePath });
     }
     if (existing.indexOf(passage, position + 1) !== -1) {
       throw Errors.invalidParams(`oldText occurs more than once in "${notePath}", nothing was changed. Add surrounding text to make it unique.`, { path: notePath });
@@ -363,7 +379,7 @@ export async function editNote(vaultPath, notePath, oldText, newText, { proposal
   }
 }
 
-export async function appendNote(vaultPath, notePath, section, line, createIfMissing, { proposals = false } = {}) {
+async function appendNoteUnlocked(vaultPath, notePath, section, line, createIfMissing, { proposals = false } = {}) {
   const paramValidation = validateRequiredParameters({ path: notePath, section, line }, ['path', 'section', 'line']);
   assertValid(paramValidation, (msg) => Errors.invalidParams(msg));
 
@@ -407,7 +423,7 @@ export async function appendNote(vaultPath, notePath, section, line, createIfMis
   }
 }
 
-export async function completeTask(vaultPath, notePath, section, match, line, createIfMissing, { proposals = false } = {}) {
+async function completeTaskUnlocked(vaultPath, notePath, section, match, line, createIfMissing, { proposals = false } = {}) {
   const paramValidation = validateRequiredParameters({ path: notePath, section, match, line }, ['path', 'section', 'match', 'line']);
   assertValid(paramValidation, (msg) => Errors.invalidParams(msg));
 
@@ -770,7 +786,7 @@ export async function getNoteLinks(vaultPath, notePath) {
     for (const link of extractLinks(content)) {
       const found = resolve(link, file);
       if (file === note) {
-        if (found.length === 0) unresolved.set(link.target, { link: link.target, line: link.line });
+        if (found.length === 0) unresolved.set(`${link.line}\n${link.target}`, { link: link.target, line: link.line });
         else outgoing.set(found.join('|'), { path: found[0], ...(found.length > 1 && { alsoMatches: found.slice(1) }) });
       } else if (found.includes(note)) {
         lines.push(link.line);

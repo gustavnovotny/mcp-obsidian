@@ -61,12 +61,14 @@ const nfc = (text) => text.normalize('NFC');
 function linesWithoutCode(content) {
   let fence = null;
   return content.split('\n').map((line) => {
-    const mark = line.match(/^\s*(`{3,}|~{3,})/);
+    const mark = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
     if (fence) {
-      if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length) fence = null;
+      // A closing fence has nothing after its marks
+      if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null;
       return '';
     }
-    if (mark) {
+    // Backticks after the opening ones make it inline code, not a fence
+    if (mark && !(mark[1][0] === '`' && mark[2].includes('`'))) {
       fence = mark[1];
       return '';
     }
@@ -87,7 +89,7 @@ export function extractLinks(content) {
       const target = m[1].split('|')[0].replace(/\\$/, '').split('#')[0].trim();
       if (target) links.push({ target: nfc(target), line: i + 1, markdown: false });
     }
-    for (const m of text.matchAll(/\]\(\s*(?:<([^>]+)>|([^)\s]+))[^)]*\)/g)) {
+    for (const m of text.matchAll(/\]\(\s*(?:<([^>]+)>|((?:[^()\s]|\([^()]*?\))+))[^)]*\)/g)) {
       let target = (m[1] || m[2]).split('#')[0];
       try {
         target = decodeURIComponent(target);
@@ -112,12 +114,14 @@ export function createLinkResolver(files) {
   for (const file of files) {
     const name = nfc(file).split('/').pop().toLowerCase();
     if (!byName.has(name)) byName.set(name, []);
-    byName.get(name).push({ file, key: nfc(file).toLowerCase() });
+    byName.get(name).push({ file, exact: nfc(file), key: nfc(file).toLowerCase() });
   }
 
   const find = (wanted) => {
     const key = wanted.toLowerCase();
     const found = byName.get(key.split('/').pop()) || [];
+    const sameCase = found.filter((f) => f.exact === wanted);
+    if (sameCase.length > 0) return sameCase.map((f) => f.file);
     const exact = found.filter((f) => f.key === key);
     const matches = exact.length > 0 ? exact : found.filter((f) => f.key.endsWith(`/${key}`));
     return matches.map((f) => f.file);
