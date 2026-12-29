@@ -3,28 +3,42 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
-import { searchVault, searchByTitle, listNotes, readNote, writeNote, deleteNote, appendNote, completeTask, searchByTags, getNoteMetadata, discoverMocs } from './tools.js';
+import { searchVault, searchByTitle, listNotes, readNote, writeNote, editNote, deleteNote, appendNote, completeTask, searchByTags, getNoteMetadata, getNoteLinks, discoverMocs } from './tools.js';
 import { toolDefinitions } from './toolDefinitions.js';
 import { Errors, MCPError } from './errors.js';
 import { textResponse, imageResponse, structuredResponse, errorResponse, createMetadata, stripSearchContext } from './response-formatter.js';
 import { validateWriteRoot } from './security.js';
 import { readImage } from './images.js';
 
-const WRITE_TOOLS = ['write-note', 'delete-note', 'append-note', 'complete-task'];
+const WRITE_TOOLS = ['write-note', 'edit-note', 'delete-note', 'append-note', 'complete-task'];
 // Write tools re-exposed by MCP_WRITE_ROOT in constrained-write mode; delete-note never is.
-const CONSTRAINED_WRITE_TOOLS = ['write-note', 'append-note', 'complete-task'];
+const CONSTRAINED_WRITE_TOOLS = ['write-note', 'edit-note', 'append-note', 'complete-task'];
+
+// The text part of an answer is all that some clients show, so it must hold the found paths.
+const MAX_LISTED = 1000;
+
+function listing(lines) {
+  if (lines.length === 0) return '';
+  const rest = lines.length - MAX_LISTED;
+  return `\n\n${lines.slice(0, MAX_LISTED).join('\n')}${rest > 0 ? `\n... and ${rest} more` : ''}`;
+}
+
+function shorten(line, max = 300) {
+  return line.length > max ? `${line.slice(0, max)}...` : line;
+}
 
 /**
  * Decides whether a tool is exposed / callable given the server's write policy.
  * - Not read-only            → every tool (unrestricted).
  * - Read-only, no writeRoot  → all write tools hidden/blocked (pure read-only).
- * - Read-only + writeRoot    → `write-note` and `append-note` are exposed (ingestion
+ * - Read-only + writeRoot    → `write-note`, `edit-note` and `append-note` are exposed (ingestion
  *   funnel: create/append notes under a listed root); `delete-note` stays disabled.
  * @param {string} name - tool name
  * @param {{ readOnly: boolean, writeRoot: string|null }} policy
  * @returns {boolean}
  */
-export function toolEnabled(name, { readOnly, writeRoot }) {
+export function toolEnabled(name, { readOnly, writeRoot, proposals = false }) {
+  if (proposals && name === 'delete-note') return false;
   if (!WRITE_TOOLS.includes(name)) return true;
   if (!readOnly) return true;
   return CONSTRAINED_WRITE_TOOLS.includes(name) && !!writeRoot;
@@ -36,7 +50,9 @@ export function createServer(vaultPath) {
   // `write-note`, and only for paths under <subdir> (the Part 6 capture funnel).
   const readOnly = process.env.MCP_READONLY === '1';
   const writeRoot = process.env.MCP_WRITE_ROOT || null;
-  const policy = { readOnly, writeRoot };
+  // Proposals mode: MCP_PROPOSALS=1 allows only new notes and edits of drafts, never an approval.
+  const proposals = process.env.MCP_PROPOSALS === '1';
+  const policy = { readOnly, writeRoot, proposals };
 
   const server = new Server(
     {
@@ -64,7 +80,9 @@ export function createServer(vaultPath) {
 
     try {
       if (!toolEnabled(name, policy)) {
-        throw Errors.invalidParams('Server is read-only; write operations are disabled (MCP_READONLY=1)');
+        throw Errors.invalidParams(proposals && name === 'delete-note'
+          ? 'Notes cannot be deleted in the proposals mode (MCP_PROPOSALS=1)'
+          : 'Server is read-only; write operations are disabled (MCP_READONLY=1)');
       }
       switch (name) {
       case 'search-vault': {
@@ -89,11 +107,7 @@ export function createServer(vaultPath) {
           filesToShow.forEach(file => {
             description += `${file.path} (${file.matchCount} matches)\n`;
             file.matches.slice(0, 3).forEach(match => {
-              if (match.context) {
-                description += `  Line ${match.line}: ${match.context.highlighted}\n`;
-              } else {
-                description += `  Line ${match.line}: ${match.content}\n`;
-              }
+              description += `  Line ${match.line}: ${shorten(match.content)}\n`;
             });
             if (file.matchCount > 3) {
               description += `  ... and ${file.matchCount - 3} more matches\n`;
@@ -102,8 +116,11 @@ export function createServer(vaultPath) {
           });
 
           if (result.files.length > maxFilesInPreview) {
-            description += `\n... and ${result.files.length - maxFilesInPreview} more files.\n`;
+            description += 'Other files:' + listing(
+              result.files.slice(maxFilesInPreview).map((file) => `${file.path} (${file.matchCount} matches)`));
           }
+        } else {
+          description += listing(result.files.map((file) => `${file.path} (${file.matchCount} matches)`));
         }
 
         const metadata = createMetadata(startTime, {
@@ -129,6 +146,8 @@ export function createServer(vaultPath) {
           description += `\n(Use limit=${limit}, offset=${nextOffset} to get next page)`;
         }
 
+        description += listing(result.results.map((r) => r.file));
+
         const metadata = createMetadata(startTime, {
           tool: 'search-by-title',
           filesSearched: result.filesSearched || 0
@@ -149,6 +168,8 @@ export function createServer(vaultPath) {
           const nextOffset = offset + limit;
           description += `\n(Use limit=${limit}, offset=${nextOffset} to get next page)`;
         }
+
+        description += listing(result.notes);
 
         const metadata = createMetadata(startTime, { tool: 'list-notes' });
 
@@ -176,7 +197,7 @@ export function createServer(vaultPath) {
       case 'write-note': {
         const { path: notePath, content } = args;
         validateWriteRoot(vaultPath, notePath, writeRoot);
-        await writeNote(vaultPath, notePath, content);
+        await writeNote(vaultPath, notePath, content, { proposals });
         
         const metadata = createMetadata(startTime, {
           tool: 'write-note',
@@ -185,10 +206,31 @@ export function createServer(vaultPath) {
         return textResponse(`Note written successfully to ${notePath}`, metadata);
       }
 
+      case 'edit-note': {
+        const { path: notePath, oldText, newText } = args;
+        validateWriteRoot(vaultPath, notePath, writeRoot);
+        await editNote(vaultPath, notePath, oldText, newText, { proposals });
+        return textResponse(`Replaced the passage in ${notePath}`, createMetadata(startTime, { tool: 'edit-note' }));
+      }
+
+      case 'note-links': {
+        const result = await getNoteLinks(vaultPath, args.path);
+        const description = [
+          `Links of ${result.path}`,
+          `\nPoints to (${result.outgoing.length}):`,
+          ...result.outgoing.map((o) => o.alsoMatches ? `${o.path} (ambiguous name, also: ${o.alsoMatches.join(', ')})` : o.path),
+          `\nLinked from (${result.backlinks.length}):`,
+          ...result.backlinks.map((b) => `${b.path} (line ${b.lines.join(', ')})`),
+          `\nNot found, missing or outside this server's view (${result.unresolved.length}):`,
+          ...result.unresolved.map((u) => `[[${u.link}]] (line ${u.line})`)
+        ].join('\n');
+        return structuredResponse(result, description, createMetadata(startTime, { tool: 'note-links' }));
+      }
+
       case 'append-note': {
         const { path: notePath, section, line, createIfMissing } = args;
         validateWriteRoot(vaultPath, notePath, writeRoot);
-        await appendNote(vaultPath, notePath, section, line, createIfMissing);
+        await appendNote(vaultPath, notePath, section, line, createIfMissing, { proposals });
 
         const metadata = createMetadata(startTime, { tool: 'append-note' });
         return textResponse(`Appended to ## ${section} in ${notePath}`, metadata);
@@ -197,7 +239,7 @@ export function createServer(vaultPath) {
       case 'complete-task': {
         const { path: notePath, section, match, line, createIfMissing } = args;
         validateWriteRoot(vaultPath, notePath, writeRoot);
-        const result = await completeTask(vaultPath, notePath, section, match, line, createIfMissing);
+        const result = await completeTask(vaultPath, notePath, section, match, line, createIfMissing, { proposals });
 
         const metadata = createMetadata(startTime, { tool: 'complete-task', ticked: result.ticked });
         return textResponse(
@@ -223,7 +265,7 @@ export function createServer(vaultPath) {
         const tagList = tags.join(', ');
         const description = result.count === 0
           ? `No notes found with tags: ${tagList}`
-          : `Found ${result.count} notes with tags: ${tagList}`;
+          : `Found ${result.count} notes with tags: ${tagList}${listing(result.notes.map((n) => n.path))}`;
 
         const metadata = createMetadata(startTime, {
           tool: 'search-by-tags',
@@ -253,8 +295,9 @@ export function createServer(vaultPath) {
             const nextOffset = offset + limit;
             description += `\n(Use limit=${limit}, offset=${nextOffset} to get next page)`;
           }
+          description += listing((result.notes || []).map((n) => JSON.stringify(n)));
         } else {
-          description = `Retrieved metadata for: ${notePath}`;
+          description = `Retrieved metadata for: ${notePath}\n\n${JSON.stringify(result, null, 2)}`;
         }
 
         const metadata = createMetadata(startTime, {

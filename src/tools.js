@@ -10,7 +10,8 @@ import { findMatchesInContent, findMatchesWithOperators, transformSearchResults,
 import { extractTags as extractTagsPure, hasAllTags } from './tags.js';
 import { extractH1Title, titleMatchesQuery, transformTitleResults } from './title-search.js';
 import { extractNoteMetadata, transformBatchMetadata } from './metadata.js';
-import { extractWikilinks, isMoc } from './links.js';
+import { extractWikilinks, extractLinks, createLinkResolver, isMoc } from './links.js';
+import { checkProposal, checkNoTwin } from './proposals.js';
 import { appendUnderSection, tickOrAppendTask } from './journal.js';
 import { 
   validatePathWithinBase, 
@@ -280,7 +281,7 @@ export async function readNote(vaultPath, notePath) {
 /**
  * Write note content (I/O function with validation)
  */
-export async function writeNote(vaultPath, notePath, content) {
+export async function writeNote(vaultPath, notePath, content, { proposals = false } = {}) {
   // Pure validations
   const paramValidation = validateRequiredParameters({ path: notePath, content }, ['path', 'content']);
   assertValid(paramValidation, (msg) => Errors.invalidParams(msg));
@@ -296,13 +297,21 @@ export async function writeNote(vaultPath, notePath, content) {
   
   // Pure: Sanitize content
   const sanitizedContent = sanitizeContentPure(content);
+  if (proposals) {
+    checkProposal(notePath, null, sanitizedContent);
+    await checkNoTwin(vaultPath, fullPath);
+  }
   
   // I/O: Write file
   try {
     await mkdir(dir, { recursive: true });
-    await writeFile(fullPath, sanitizedContent, 'utf-8');
+    // In the proposals mode an existing note is never overwritten
+    await writeFile(fullPath, sanitizedContent, proposals ? { encoding: 'utf-8', flag: 'wx' } : 'utf-8');
     return notePath;
   } catch (error) {
+    if (error.code === 'EEXIST') {
+      throw Errors.invalidParams(`"${notePath}" already exists. Use edit-note to change it or choose another name.`, { path: notePath });
+    }
     if (error.code === 'EACCES' || error.code === 'EPERM') {
       throw Errors.accessDenied(`Permission denied: ${notePath}`, { path: notePath });
     }
@@ -310,7 +319,51 @@ export async function writeNote(vaultPath, notePath, content) {
   }
 }
 
-export async function appendNote(vaultPath, notePath, section, line, createIfMissing) {
+/**
+ * Replace one exact passage of a note (I/O function with validation)
+ */
+export async function editNote(vaultPath, notePath, oldText, newText, { proposals = false } = {}) {
+  const paramValidation = validateRequiredParameters({ path: notePath, oldText, newText }, ['path', 'oldText', 'newText']);
+  assertValid(paramValidation, (msg) => Errors.invalidParams(msg));
+  if (oldText === '') throw Errors.invalidParams('oldText cannot be empty');
+
+  const extensionValidation = validateMarkdownExtension(notePath);
+  assertValid(extensionValidation, (msg) => Errors.invalidParams(msg, { path: notePath }));
+
+  const pathValidation = validatePathWithinBase(vaultPath, notePath);
+  assertValid(pathValidation, (msg) => Errors.accessDenied(msg, { path: notePath }));
+
+  try {
+    if (proposals) await checkNoTwin(vaultPath, pathValidation.resolvedPath);
+    // Bytes, not a string: decoding would damage anything that is not valid UTF-8
+    const existing = await readFile(pathValidation.resolvedPath);
+    const passage = Buffer.from(oldText, 'utf-8');
+    const position = existing.indexOf(passage);
+    if (position === -1) {
+      throw Errors.invalidParams(`oldText was not found in "${notePath}", nothing was changed. Read the note again and copy the passage exactly.`, { path: notePath });
+    }
+    if (existing.indexOf(passage, position + 1) !== -1) {
+      throw Errors.invalidParams(`oldText occurs more than once in "${notePath}", nothing was changed. Add surrounding text to make it unique.`, { path: notePath });
+    }
+    const updated = Buffer.concat([
+      existing.subarray(0, position),
+      Buffer.from(sanitizeContentPure(newText), 'utf-8'),
+      existing.subarray(position + passage.length)
+    ]);
+    if (proposals) checkProposal(notePath, existing.toString('utf-8'), updated.toString('utf-8'));
+    await writeFile(pathValidation.resolvedPath, updated);
+    return notePath;
+  } catch (error) {
+    if (error instanceof MCPError) throw error;
+    if (error.code === 'ENOENT') throw Errors.resourceNotFound(notePath, { path: notePath });
+    if (error.code === 'EACCES' || error.code === 'EPERM' || error.code === 'EROFS') {
+      throw Errors.accessDenied(`Permission denied: ${notePath}`, { path: notePath });
+    }
+    throw Errors.internalError(`Failed to edit note: ${error.message}`, { path: notePath });
+  }
+}
+
+export async function appendNote(vaultPath, notePath, section, line, createIfMissing, { proposals = false } = {}) {
   const paramValidation = validateRequiredParameters({ path: notePath, section, line }, ['path', 'section', 'line']);
   assertValid(paramValidation, (msg) => Errors.invalidParams(msg));
 
@@ -322,6 +375,8 @@ export async function appendNote(vaultPath, notePath, section, line, createIfMis
 
   const fullPath = pathValidation.resolvedPath;
   const dir = path.dirname(fullPath);
+
+  if (proposals) await checkNoTwin(vaultPath, fullPath);
 
   let existing;
   try {
@@ -338,6 +393,7 @@ export async function appendNote(vaultPath, notePath, section, line, createIfMis
 
   const updated = appendUnderSection(existing, section, line);
   const sanitized = sanitizeContentPure(updated);
+  if (proposals) checkProposal(notePath, existing, sanitized);
 
   try {
     await mkdir(dir, { recursive: true });
@@ -351,7 +407,7 @@ export async function appendNote(vaultPath, notePath, section, line, createIfMis
   }
 }
 
-export async function completeTask(vaultPath, notePath, section, match, line, createIfMissing) {
+export async function completeTask(vaultPath, notePath, section, match, line, createIfMissing, { proposals = false } = {}) {
   const paramValidation = validateRequiredParameters({ path: notePath, section, match, line }, ['path', 'section', 'match', 'line']);
   assertValid(paramValidation, (msg) => Errors.invalidParams(msg));
 
@@ -363,6 +419,8 @@ export async function completeTask(vaultPath, notePath, section, match, line, cr
 
   const fullPath = pathValidation.resolvedPath;
   const dir = path.dirname(fullPath);
+
+  if (proposals) await checkNoTwin(vaultPath, fullPath);
 
   let existing;
   try {
@@ -379,6 +437,7 @@ export async function completeTask(vaultPath, notePath, section, match, line, cr
 
   const { ticked, content } = tickOrAppendTask(existing, section, match, line);
   const sanitized = sanitizeContentPure(content);
+  if (proposals) checkProposal(notePath, existing, sanitized);
 
   try {
     await mkdir(dir, { recursive: true });
@@ -665,6 +724,62 @@ export async function discoverMocs(vaultPath, options = {}) {
     mocs: mocs,
     count: mocs.length
   };
+}
+
+/**
+ * Links of one note: where it points, what points to it and which links lead nowhere
+ * @param {string} vaultPath - The vault base path
+ * @param {string} notePath - Path or filename of the note
+ * @returns {Promise<object>} Outgoing links, backlinks and unresolved links
+ */
+export async function getNoteLinks(vaultPath, notePath) {
+  const paramValidation = validateRequiredParameters({ path: notePath }, ['path']);
+  assertValid(paramValidation, (msg) => Errors.invalidParams(msg));
+  const extensionValidation = validateMarkdownExtension(notePath);
+  assertValid(extensionValidation, (msg) => Errors.invalidParams(msg, { path: notePath }));
+
+  const pathValidation = validatePathWithinBase(vaultPath, notePath);
+  assertValid(pathValidation, (msg) => Errors.accessDenied(msg, { path: notePath }));
+
+  const files = (await glob('**/*', { cwd: vaultPath, nodir: true })).sort();
+  const resolve = createLinkResolver(files);
+  const wanted = path.relative(path.resolve(vaultPath), pathValidation.resolvedPath).normalize('NFC');
+  const matches = resolve({ target: wanted, markdown: true }, '');
+  if (matches.length === 0) throw Errors.resourceNotFound(notePath, { path: notePath });
+  if (matches.length > 1) {
+    const list = matches.join(', ');
+    throw Errors.invalidParams(`Ambiguous path "${notePath}" matches multiple notes: ${list}. Please specify the full path.`, { path: notePath, matches: list });
+  }
+  const note = matches[0];
+
+  const outgoing = new Map();
+  const unresolved = new Map();
+  const backlinks = [];
+
+  for (const file of files.filter((f) => f.toLowerCase().endsWith('.md'))) {
+    let content;
+    try {
+      const full = path.join(vaultPath, file);
+      const { size } = await stat(full);
+      if (!validateFileSizePure(size, config.limits.maxFileSize).valid) continue;
+      content = await readFile(full, 'utf-8');
+    } catch {
+      continue; // Skip files with read errors
+    }
+    const lines = [];
+    for (const link of extractLinks(content)) {
+      const found = resolve(link, file);
+      if (file === note) {
+        if (found.length === 0) unresolved.set(link.target, { link: link.target, line: link.line });
+        else outgoing.set(found.join('|'), { path: found[0], ...(found.length > 1 && { alsoMatches: found.slice(1) }) });
+      } else if (found.includes(note)) {
+        lines.push(link.line);
+      }
+    }
+    if (lines.length > 0) backlinks.push({ path: file, lines: [...new Set(lines)] });
+  }
+
+  return { path: note, outgoing: [...outgoing.values()], backlinks, unresolved: [...unresolved.values()] };
 }
 
 // Re-export the pure extractTags function for backward compatibility

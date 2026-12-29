@@ -193,6 +193,16 @@ Create or update a note with new content.
 - Automatic directory creation
 - Content size validation
 
+### edit-note
+Replace one exact passage of a note and keep the rest.
+- The passage must occur exactly once, otherwise nothing is changed
+- Honours `MCP_WRITE_ROOT` in constrained-write mode
+
+### note-links
+Show the links of one note: where it points, what points to it and which links lead nowhere.
+- Resolves wikilinks, embeds and markdown links the way Obsidian does; links in code are ignored
+- Reports ambiguous names
+
 ### append-note
 Append a single markdown line to the end of a `## Section` in a note (e.g. a daily journal),
 without overwriting existing content.
@@ -309,7 +319,8 @@ See [MCP_SPEC_COMPLIANCE.md](./MCP_SPEC_COMPLIANCE.md) for detailed compliance i
 | Variable | Effect |
 |---|---|
 | `MCP_READONLY=1` | **Read-only mode.** `write-note` and `delete-note` are hidden from `tools/list` and rejected on call. Search/read tools are unaffected. |
-| `MCP_WRITE_ROOT=<subdir>[,<subdir>...]` | **Constrained-write mode** (pair with `MCP_READONLY=1`). Re-exposes **`write-note`, `append-note` and `complete-task`** (never `delete-note`), and only for paths under one of the listed roots (comma-separated, e.g. `00_Inbox,journals`). Writes elsewhere raise `access denied`. Intended for an ingestion funnel that may create/append notes in a few folders while the rest of the vault stays read-only. Combine with a kernel-level read-only bind-mount on the other folders for defense in depth. |
+| `MCP_WRITE_ROOT=<subdir>[,<subdir>...]` | **Constrained-write mode** (pair with `MCP_READONLY=1`). Re-exposes **`write-note`, `edit-note`, `append-note` and `complete-task`** (never `delete-note`), and only for paths under one of the listed roots (comma-separated, e.g. `00_Inbox,journals`). Writes elsewhere raise `access denied`. Intended for an ingestion funnel that may create/append notes in a few folders while the rest of the vault stays read-only. Combine with a kernel-level read-only bind-mount on the other folders for defense in depth. |
+| `MCP_PROPOSALS=1` | **Proposals mode** for agents (pair with `MCP_WRITE_ROOT`). `write-note` only creates new notes and `delete-note` is off. A name differing from an existing one only in letter case or accents is refused, as is a backslash in the frontmatter. Content marked as approved (the word `approved` in the frontmatter or the tag `#approved`) is refused, and a note that a person has marked so can no longer be changed. |
 
 ## Contributing
 

@@ -49,3 +49,95 @@ export function isMoc(content, tags) {
   // Check if 'moc' tag exists in tags array (case-insensitive)
   return tags.some(tag => tag.toLowerCase() === 'moc');
 }
+
+
+const nfc = (text) => text.normalize('NFC');
+
+/**
+ * Splits content into lines with code (fenced blocks and inline code) blanked out, so line numbers stay valid
+ * @param {string} content - The markdown content
+ * @returns {string[]} Lines without code
+ */
+function linesWithoutCode(content) {
+  let fence = null;
+  return content.split('\n').map((line) => {
+    const mark = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fence) {
+      if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length) fence = null;
+      return '';
+    }
+    if (mark) {
+      fence = mark[1];
+      return '';
+    }
+    return line.replace(/(`+)(?!`).*?\1/g, '');
+  });
+}
+
+/**
+ * Finds every link of a note: [[note]], [[note#heading|alias]], ![[embed]] and [text](note.md)
+ * @param {string} content - The markdown content
+ * @returns {Array<{target: string, line: number, markdown: boolean}>} Links in order of appearance
+ */
+export function extractLinks(content) {
+  const links = [];
+  linesWithoutCode(content || '').forEach((text, i) => {
+    for (const m of text.matchAll(/\[\[([^\]]+)\]\]/g)) {
+      // In tables the alias separator is written as \|
+      const target = m[1].split('|')[0].replace(/\\$/, '').split('#')[0].trim();
+      if (target) links.push({ target: nfc(target), line: i + 1, markdown: false });
+    }
+    for (const m of text.matchAll(/\]\(\s*(?:<([^>]+)>|([^)\s]+))[^)]*\)/g)) {
+      let target = (m[1] || m[2]).split('#')[0];
+      try {
+        target = decodeURIComponent(target);
+      } catch {
+        // A stray % is part of the name
+      }
+      if (target.toLowerCase().endsWith('.md') && !/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+        links.push({ target: nfc(target), line: i + 1, markdown: true });
+      }
+    }
+  });
+  return links;
+}
+
+/**
+ * Prepares a function that finds the files a link may point to, the way Obsidian does
+ * @param {string[]} files - Every file of the vault, relative paths
+ * @returns {function({target: string, markdown: boolean}, string): string[]} Resolver (link, path of the note with it)
+ */
+export function createLinkResolver(files) {
+  const byName = new Map();
+  for (const file of files) {
+    const name = nfc(file).split('/').pop().toLowerCase();
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push({ file, key: nfc(file).toLowerCase() });
+  }
+
+  const find = (wanted) => {
+    const key = wanted.toLowerCase();
+    const found = byName.get(key.split('/').pop()) || [];
+    const exact = found.filter((f) => f.key === key);
+    const matches = exact.length > 0 ? exact : found.filter((f) => f.key.endsWith(`/${key}`));
+    return matches.map((f) => f.file);
+  };
+
+  return ({ target, markdown }, from) => {
+    const folder = nfc(from).split('/').slice(0, -1);
+    const relative = [...folder];
+    for (const part of target.split('/')) {
+      if (part === '..') relative.pop();
+      else if (part !== '.' && part !== '') relative.push(part);
+    }
+    const plain = target.replace(/^\/+/, '');
+    const attempts = markdown || /^\.{1,2}\//.test(target)
+      ? [relative.join('/'), plain]
+      : [`${plain}.md`, plain];
+    for (const attempt of attempts) {
+      const matches = find(attempt);
+      if (matches.length > 0) return matches;
+    }
+    return [];
+  };
+}

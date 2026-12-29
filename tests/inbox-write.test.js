@@ -10,7 +10,7 @@ describe('toolEnabled — write policy', () => {
 
   it('exposes everything when not read-only', () => {
     const policy = { readOnly: false, writeRoot: null };
-    for (const t of [...nonWrite, 'write-note', 'delete-note']) {
+    for (const t of [...nonWrite, 'write-note', 'edit-note', 'delete-note']) {
       expect(toolEnabled(t, policy)).toBe(true);
     }
   });
@@ -33,6 +33,7 @@ describe('toolEnabled — write policy', () => {
     const policy = { readOnly: true, writeRoot: '00_Inbox,journals' };
     expect(toolEnabled('write-note', policy)).toBe(true);
     expect(toolEnabled('append-note', policy)).toBe(true);
+    expect(toolEnabled('edit-note', policy)).toBe(true);
     expect(toolEnabled('complete-task', policy)).toBe(true);
     expect(toolEnabled('delete-note', policy)).toBe(false);
   });
@@ -40,6 +41,7 @@ describe('toolEnabled — write policy', () => {
   it('hides append-note in pure read-only mode', () => {
     const policy = { readOnly: true, writeRoot: null };
     expect(toolEnabled('append-note', policy)).toBe(false);
+    expect(toolEnabled('edit-note', policy)).toBe(false);
   });
 });
 

@@ -438,6 +438,96 @@ export const toolDefinitions = [
     // Output is just a success message, so no outputSchema
   },
   {
+    name: 'edit-note',
+    title: 'Edit Note',
+    description: 'Replace one exact passage of an existing note and keep the rest as it is. Prefer it to write-note for small changes. The passage must occur exactly once; otherwise nothing is changed.',
+    inputSchema: {
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: 'Path to the note relative to vault root',
+          minLength: 1,
+          pattern: '\\.md$'
+        },
+        oldText: {
+          type: 'string',
+          description: 'The passage to replace, copied exactly from the note; it may span several lines',
+          minLength: 1
+        },
+        newText: {
+          type: 'string',
+          description: 'The text that replaces it; an empty string removes the passage'
+        }
+      },
+      required: ['path', 'oldText', 'newText'],
+      additionalProperties: false
+    },
+    // Output is just a success message, so no outputSchema
+  },
+  {
+    name: 'note-links',
+    title: 'Note Links',
+    description: 'Show the links of one note: notes it points to, notes that point to it (backlinks) and links that lead nowhere. Use it before renaming or moving a note and to check the wiring after a change.',
+    inputSchema: {
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: 'Path or filename of the note',
+          minLength: 1,
+          pattern: '\\.md$'
+        }
+      },
+      required: ['path'],
+      additionalProperties: false
+    },
+    outputSchema: {
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path of the note' },
+        outgoing: {
+          type: 'array',
+          description: 'Files the note points to',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string' },
+              alsoMatches: { type: 'array', items: { type: 'string' }, description: 'Other files with the same name' }
+            },
+            required: ['path']
+          }
+        },
+        backlinks: {
+          type: 'array',
+          description: 'Notes that point to this note',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string' },
+              lines: { type: 'array', items: { type: 'integer' } }
+            },
+            required: ['path', 'lines']
+          }
+        },
+        unresolved: {
+          type: 'array',
+          description: 'Links that lead nowhere in this vault',
+          items: {
+            type: 'object',
+            properties: { link: { type: 'string' }, line: { type: 'integer' } },
+            required: ['link', 'line']
+          }
+        }
+      },
+      required: ['path', 'outgoing', 'backlinks', 'unresolved'],
+      additionalProperties: false
+    }
+  },
+  {
     name: 'append-note',
     title: 'Append to Note Section',
     description: 'Append a single markdown line to the end of a "## Section" in a note (e.g. a daily journal). Creates the note — optionally seeded from `createIfMissing` — and the section if either is missing. Never overwrites existing content and cannot delete.',
